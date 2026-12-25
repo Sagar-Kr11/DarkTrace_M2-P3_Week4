@@ -1,0 +1,29 @@
+[
+  {
+    "record_id": "demo-001",
+    "source_id": "demo-registry",
+    "url": "HTTPS://Example.COM:443/research/?utm_source=demo",
+    "title": "Synthetic research page",
+    "content": "Fictional sample content for exercising the Quality Gateway."
+  },
+  {
+    "record_id": "demo-002",
+    "source_id": "demo-crawler",
+    "url": "https://example.com/research",
+    "title": "Same URL, different source",
+    "content": "This synthetic record should be marked as a URL duplicate."
+  },
+  {
+    "record_id": "demo-003",
+    "source_id": "demo-extraction",
+    "url": "https://example.net/notes/?page=2",
+    "title": "Another synthetic page",
+    "content": "No real-world collection is performed by this fixture."
+  },
+  {
+    "source_id": "",
+    "url": "javascript:alert(1)",
+    "title": "Invalid fixture",
+    "content": "This record is expected to be retained as rejected."
+  }
+]

@@ -1,183 +1,139 @@
 # DarkTrace Quality Gateway
 
-## Purpose
+The Quality Gateway is a focused Module 2 / Pod 3 service in the DarkTrace pipeline. It accepts structured
+records from upstream producers, validates required fields, canonicalizes URLs, detects exact URL duplicates,
+retains rejected submissions, and exposes records, exports, and metrics for downstream consumers.
 
-This repository currently contains a **Week 3 Quality Gateway design and README**, not a runnable implementation.
-The stated objective is to receive structured records from several upstream sources, validate and normalize
-them, deduplicate by canonical URL, retain rejected records, expose metrics, and send unique and duplicate
-results onward to downstream validation and reporting.
+This project takes architectural cues from the reference `DeeeeJayy/Darktrace` repository: a Python API,
+JavaScript browser interface, and explicit pipeline boundaries. It intentionally does **not** reproduce the
+reference's crawler, authentication system, threat-intelligence dashboard, or investigation platform.
+The gateway accepts records; it does not fetch URLs or initiate collection.
 
-The repository should not be confused with the fuller `DeeeeJayy/Darktrace` reference implementation.
-That repository contains a major full-stack DarkTrace platform and a minor Flask dashboard. This checkout
-contains only `README.md`; it has no source code, tests, configuration, scripts, dependencies, or data.
-
-## Reference comparison
-
-The reference repository was reviewed across all 262 tracked files, including the major platform,
-standalone minor application, crawler pipeline, database schemas, frontend, Docker launchers, tests,
-and project-readiness documentation.
-
-| Area | Reference repository | This repository | Status |
-|---|---|---|---|
-| Quality Gateway pipeline | Quality and dedup stages inside M2 crawler | README describes validation, normalization, and URL deduplication | Missing implementation |
-| Backend API | FastAPI with authentication, sources, jobs, metrics, and ingestion | API routes listed in README only | Missing |
-| Frontend | React dashboard plus standalone demo and Flask UI | UI folder is described but absent | Missing |
-| Crawler / collection | Authorized crawler, extraction, queue, scheduler, and health checks | No crawler or upstream simulation | Missing |
-| Database | PostgreSQL/MongoDB major stack; SQLite minor app | No SQLite or schema files | Missing |
-| Data and fixtures | Synthetic sources and demo records | No data or fixture files | Missing |
-| Tests | Backend, frontend, crawler, integration, and Playwright coverage | No test files | Missing |
-| Running scripts | PowerShell and shell launchers | No launcher scripts | Missing |
-| Configuration | `.env` examples and application settings | No configuration or dependency manifest | Missing |
-| Deployment | Docker Compose and container configuration | No container or deployment files | Missing |
-| CI / quality gates | Crawler CI, linting, coverage, benchmarks | No workflow or quality configuration | Missing |
-| Architecture documentation | Repository, major/minor, and readiness docs | README has an overview only | Added in this change |
-| Security and authorization | RBAC, MFA groundwork, audit trails, approval gates | No implementation or policy files | Missing |
-| Evidence and provenance | Response capture and immutable object storage | No evidence or provenance model | Missing |
-| Alerting and investigation | Alert lifecycle, cases, actors, reports, exports | No implementation | Missing |
-
-## Missing implementation backlog
-
-### Core Quality Gateway
-
-- Implement URL normalization and canonicalization for scheme, host, ports, fragments, paths, query values,
-  tracking parameters, IDNs, and IPv6.
-- Implement exact URL deduplication with first-seen and last-seen tracking.
-- Implement validation for required fields and source identity.
-- Retain invalid submissions in a rejected-record store or table.
-- Append accepted processing attempts to an auditable JSONL submission log.
-- Define and document duplicate relationship storage.
-- Add batch processing in bounded chunks.
-- Separate unique and duplicate results for downstream consumers.
-
-### API
-
-The README names these intended endpoints, but none exist in this checkout:
-
-- `GET /health`
-- `POST /api/v1/records/process`
-- `POST /api/v1/records/process/batch`
-- `GET /api/v1/records`
-- `GET /api/v1/records/{record_id}`
-- `GET /api/v1/records/export`
-- `POST /api/v1/dedup/check`
-- `GET /api/v1/dedup/duplicates`
-- `GET /api/v1/metrics`
-- `GET /docs`
-- `GET /openapi.json`
-
-### Reference features absent from this project
-
-The broader DarkTrace reference implementation includes features this repository does not currently
-represent:
-
-- authenticated role-based access and administrator provisioning;
-- source authorization, validity periods, two-person approval, and crawl-policy enforcement;
-- bounded collection with a source registry and scheduled/incremental crawl jobs;
-- content extraction, exact and near-duplicate detection, and SimHash;
-- PostgreSQL, MongoDB, Redis/Celery, and immutable evidence-storage integrations;
-- alerts, analyst dispositions, audit history, cases, indicators, actor investigation, and reporting;
-- CI, linting, coverage thresholds, Docker deployment, observability, and backup/restore evidence;
-- I2P/Tor governance and isolated, controlled egress; and
-- accuracy, throughput, latency, availability, RPO, RTO, and security acceptance evidence.
-
-These are reference features, not all required for the current Week 3 scope. The implementation backlog
-above should take priority unless the project objective is deliberately expanded.
-
-### DarkTrace-specific gap
-
-The existing README also names future capabilities such as content hashing, SimHash, MinHash, and semantic
-duplicate detection. This checkout does not contain those algorithms or benchmark evidence for them.
-
-## Intended pipeline
+## Architecture at a glance
 
 ```mermaid
 flowchart LR
-    A[Pod 1 Registry] --> B[Pod 2 Queue]
-    B --> C[Pod 2 Crawler]
-    C --> D[Pod 4 Extraction]
-    D --> E[Quality Gateway]
-    E --> F[Validation]
-    F --> G[URL Normalization]
-    G --> H[URL Deduplication]
-    H --> I[UNIQUE / DUPLICATE]
-    I --> J[Metrics and Dashboard]
+    P1[Pod 1 Registry] --> P2[Pod 2 Queue / Crawler]
+    P2 --> P4[Pod 4 Extraction]
+    P4 --> API[Python FastAPI]
+    API --> V[Record Validation]
+    V -->|invalid| R[(SQLite rejected_records)]
+    V --> N[URL Normalization]
+    N --> D[Exact URL Deduplication]
+    D --> DB[(SQLite records / url_index)]
+    D --> E[(duplicate_events)]
+    API --> A[JSONL Audit]
+    API <--> UI[HTML / CSS / JavaScript Dashboard]
+    API --> M[Metrics and JSON / JSONL Export]
 ```
 
-```mermaid
-sequenceDiagram
-    participant U as Upstream
-    participant A as API
-    participant V as Validator
-    participant N as Normalizer
-    participant D as URL Index
-    participant S as Storage
+See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries, schema, flow, and current limitations.
 
-    U->>A: Submit record or batch
-    A->>V: Validate required fields
-    alt Invalid
-        V->>S: Store rejected record
-        S-->>A: Rejection result
-    else Valid
-        V->>N: Normalize canonical URL
-        N->>D: Lookup canonical URL
-        alt First seen
-            D->>S: Store unique record
-            S-->>A: UNIQUE
-        else Already seen
-            D->>S: Store duplicate relationship
-            S-->>A: DUPLICATE
-        end
-    end
+## Implemented features
+
+- Python 3.11+ API using FastAPI and SQLite.
+- Single-record and bounded batch ingestion; accepts `source_id` or the pipeline's `source` field.
+- Request bodies are limited to 10 MB, batches to 500 records, and serialized records to 1 MB.
+- URL normalization for HTTP(S): lowercase scheme and host, IDN and IPv6 hosts, default ports, trailing
+  slashes, fragments, sorted query parameters, percent escapes, and configurable tracking-parameter removal.
+- Transactional exact URL deduplication with first-seen / last-seen timestamps and duplicate relationships.
+- Persistent rejected records; invalid inputs do not enter the URL index.
+- JSONL audit append for accepted and rejected submissions. Audit-write failures are returned as warnings
+  without failing record processing.
+- Filterable record listing, record lookup, JSON / JSONL export, duplicate lookup, and metrics.
+- Local HTML/CSS/JavaScript dashboard with JSON and JSONL file preview and batch upload.
+- Synthetic fixture and local integration script; fixtures are never modified by the service.
+
+URL-level deduplication is the only similarity check. The gateway does not implement content hashing,
+SimHash, MinHash, semantic matching, threat classification, or crawling.
+
+## Requirements and local run
+
+Requires Python 3.11 or newer.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r backend\requirements.txt
+.\scripts\run_all.ps1
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the proposed component layout and implementation boundaries.
+Open the dashboard at [http://127.0.0.1:8001](http://127.0.0.1:8001) or the interactive API docs at
+[http://127.0.0.1:8001/docs](http://127.0.0.1:8001/docs). The server binds to localhost. Do not expose it
+to a network: authentication, user authorization, and source authorization are not implemented.
 
-## Metrics
+On Linux or macOS, run `python -m pip install -r backend/requirements.txt` followed by
+`sh scripts/run_all.sh`. The `QUALITY_GATEWAY_API_PORT` variable changes the launch port.
 
-The intended metric formulas are:
+To submit synthetic records through the local API:
+
+```powershell
+python integration_demo\send_sample.py
+```
+
+The script reads `dummy_data\sample_records.json` and posts it only to the local gateway. The sample contains
+two equivalent URLs, a second unique URL, and an invalid record.
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Liveness check |
+| `POST` | `/api/v1/records/process` | Process one JSON object |
+| `POST` | `/api/v1/records/process/batch` | Process an array or `{ "records": [...] }`, up to 500 items |
+| `GET` | `/api/v1/records` | List and filter accepted or rejected records |
+| `GET` | `/api/v1/records/{record_id}` | Retrieve one accepted or rejected record |
+| `GET` | `/api/v1/records/export?format=json\|jsonl` | Export records |
+| `POST` | `/api/v1/dedup/check` | Check whether a URL is already indexed (no write) |
+| `GET` | `/api/v1/dedup/duplicates` | List duplicate relationships |
+| `GET` | `/api/v1/metrics` | Read aggregate metrics and duplicate hotspots |
+| `GET` | `/docs` | FastAPI interactive documentation |
+| `GET` | `/openapi.json` | OpenAPI schema |
+
+The list endpoint supports `limit`, `offset`, `source_id`, `dedup_status`, and
+`validation_status=valid|invalid`. Batch items are isolated: one invalid item does not reject its neighbors.
+
+## Storage and configuration
+
+The local SQLite store creates four tables: `records`, `url_index`, `duplicate_events`, and
+`rejected_records`. Runtime files default to:
+
+- `data\quality_gateway.sqlite3`
+- `data\submitted_records.jsonl`
+
+Override paths using `QUALITY_GATEWAY_DATA_DIR`, `QUALITY_GATEWAY_DB`, or
+`QUALITY_GATEWAY_SUBMISSIONS_FILE`. Set `QUALITY_GATEWAY_STRIP_TRACKING_PARAMS=false` to retain common
+tracking query parameters. Runtime database, WAL, and audit files are excluded from Git.
+
+Metrics use consistent definitions:
 
 - `duplicate_rate_percent = duplicate records / valid records * 100`
 - `unique_rate_percent = unique records / valid records * 100`
-- `rejection_rate = invalid records / total received`
-- `total_received = stored records + rejected records`
+- `rejection_rate = rejected records / total received`
+- `total_received = valid records + rejected records`
 
-Batch and `/api/v1/metrics` responses should use the same denominators.
+Batch rates and `total_received` use the current batch as their denominator; `/api/v1/metrics` uses all
+stored submissions.
+Duplicate hotspots rank normalized URLs by duplicate record count. A hotspot is not a threat or content
+similarity signal.
 
-## Repository status
+## Tests
 
-**Implemented:** no application code is present; only a Week 3 project README is checked in.
-
-**Documented:** Quality Gateway objective, URL normalization rules, database intent, API contract, UI flow,
-metrics, dummy-data intent, testing intent, and integration demo.
-
-**Missing:** all executable, data, test, configuration, and deployment assets required to run the system.
-
-## Proposed local layout
-
-```text
-backend/
-  main.py
-  routes/
-  services/
-  models/
-  tests/
-ui/
-  index.html
-  app.js
-  styles.css
-dummy_data/
-integration_demo/
-scripts/
-data/
-config/
-tests/
-requirements.txt
+```powershell
+python -m pytest
 ```
 
-This layout is a proposed target. It does not describe files that currently exist.
+The tests cover URL canonicalization, rejection, exact deduplication, metrics, exports, API responses,
+and the dashboard route. The fixture and tests do not access external websites.
+GitHub Actions runs this suite on Python 3.11 and 3.12 for pushes and pull requests.
 
-## Getting started
+## Gaps and deliberate exclusions
 
-There is currently no runnable application. Once the implementation is added, document the supported
-Python and Node.js versions, dependency installation, database initialization, environment variables,
-backend startup, UI startup, test commands, and Docker option here.
+The larger reference project includes crawler scheduling, authorized-source workflows, Tor/I2P egress,
+authentication/RBAC/MFA, evidence custody, alert and case management, graph/search databases, and
+SIEM/STIX/TAXII integrations. Those are not gateway requirements and are not implemented here. If this
+service later accepts remote or live-source traffic, add source authorization, authentication, deployment
+isolation, operational database migrations, retention controls, monitoring, and acceptance evidence first.
+
+The crawler producer, downstream delivery/retry contract, production database, deployment topology, and
+security/performance targets remain integration decisions. See the tracked gaps in [ARCHITECTURE.md](ARCHITECTURE.md).

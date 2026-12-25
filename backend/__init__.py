@@ -1,0 +1,1 @@
+"""Quality Gateway backend package."""

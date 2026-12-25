@@ -1,261 +1,187 @@
-# DarkTrace Quality Gateway Architecture
+# Quality Gateway Architecture
 
-## 1. Scope
+## Scope and stack
 
-This architecture describes the Quality Gateway represented by the current README and provides a gap-aware
-implementation target. It does not claim that the components below are currently implemented.
+This is a gateway-focused slice of the DarkTrace pipeline, not a copy of the broader reference repository.
+It uses:
 
-The current repository has one file: `README.md`. The architecture therefore separates intended behavior
-from missing implementation and should be used as a build plan rather than a description of deployed services.
+- **Python 3.11+ / FastAPI** for the API and processing boundary.
+- **SQLite** for the local record store and URL index.
+- **HTML, CSS, and vanilla JavaScript** for a same-origin dashboard.
+- **pytest / FastAPI TestClient** for focused component and API tests.
 
-## 2. System context
+The gateway processes records sent by upstream producers. It does not crawl, authenticate users, decide
+whether content is malicious, or push data into an external downstream service.
 
-The Quality Gateway is part of a multi-pod data pipeline:
+## Context diagram
 
 ```mermaid
 flowchart LR
-    P1[Pod 1 Registry] --> P2Q[Pod 2 Queue]
-    P2Q --> P2C[Pod 2 Crawler]
-    P2C --> P4[Pod 4 Extraction]
-    P4 --> GW[Quality Gateway]
-    GW --> V[Downstream Validation]
-    GW --> M[Metrics and Dashboard]
-    GW --> D[Unique and Duplicate Results]
+    REG[Pod 1 Registry] --> Q[Pod 2 Queue]
+    Q --> C[Pod 2 Crawler]
+    C --> X[Pod 4 Extraction]
+    X -->|structured record| GW[Quality Gateway]
+    GW -->|UNIQUE / DUPLICATE / REJECTED| NEXT[Downstream validation]
+    GW --> DASH[Local dashboard]
 ```
 
-Inputs arrive as structured records. The gateway validates and normalizes them, deduplicates them by canonical
-URL, stores audit and rejected-record data, and returns processing outcomes for downstream consumers.
+The upstream and downstream pods are external integration boundaries in this repository. The synthetic
+integration script simulates incoming records; it does not run a crawler or send data beyond localhost.
 
-## 3. Component architecture
+## Component diagram
 
 ```mermaid
 flowchart TB
-    subgraph Presentation
-        UI[HTML/CSS/JavaScript UI]
+    subgraph Browser
+        FILE[JSON / JSONL file]
+        UI[ui/index.html + app.js + styles.css]
+        FILE --> UI
     end
 
-    subgraph Application
-        API[FastAPI API]
-        VAL[Validation Service]
-        NORM[URL Normalization Service]
-        DEDUP[Deduplication Service]
-        MET[Metrics Service]
-        EXP[Export Service]
+    subgraph API service
+        ROUTES[backend/main.py<br/>FastAPI routes and app lifecycle]
+        PROC[backend/processing.py<br/>field validation and orchestration]
+        NORMAL[backend/services/url_normalization.py<br/>canonical URL]
+        STORE[backend/storage.py<br/>SQLite and JSONL audit]
+        ROUTES --> PROC
+        PROC --> NORMAL
+        PROC --> STORE
     end
 
-    subgraph Persistence
-        DB[(SQLite or selected database)]
-        IDX[(URL index)]
-        AUDIT[(Rejected records and JSONL audit)]
+    subgraph Local persistence
+        RECORDS[(records)]
+        INDEX[(url_index)]
+        EVENTS[(duplicate_events)]
+        REJECTED[(rejected_records)]
+        AUDIT[submitted_records.jsonl]
     end
 
-    subgraph External and test assets
-        UP[Upstream records]
-        DS[Downstream validation]
-        FIX[Dummy fixtures]
-        TEST[Test suite]
-    end
-
-    UI --> API
-    UP --> API
-    API --> VAL
-    VAL --> NORM
-    NORM --> DEDUP
-    DEDUP --> DB
-    DEDUP --> IDX
-    VAL --> AUDIT
-    API --> MET
-    API --> EXP
-    DEDUP --> DS
-    FIX --> TEST
-    TEST --> API
+    UI <-->|same-origin HTTP| ROUTES
+    STORE --> RECORDS
+    STORE --> INDEX
+    STORE --> EVENTS
+    STORE --> REJECTED
+    STORE --> AUDIT
 ```
 
-### 3.1 API layer
-
-The API should own request parsing, response schemas, status codes, traceability, and endpoint routing.
-It should not own URL normalization or duplicate policy directly.
-
-Suggested endpoints:
-
-- health and OpenAPI;
-- single and batch record processing;
-- record retrieval and filtering;
-- JSON/JSONL export;
-- duplicate lookup and relationship retrieval; and
-- metrics aggregation.
-
-### 3.2 Validation service
-
-Validation should return structured field-level errors and retain invalid submissions.
-Invalid records must never create a URL-index entry.
-
-Validation needs explicit rules for required fields, source identity, record ID semantics, URL validity,
-timestamps, and batch size limits.
-
-### 3.3 URL normalization service
-
-Normalization should be deterministic and independent of storage:
-
-1. trim whitespace;
-2. validate scheme and host;
-3. lowercase scheme and host;
-4. remove default ports and trailing host dots;
-5. preserve bracketed IPv6 hosts;
-6. punycode internationalized hostnames;
-7. normalize path and trailing slash behavior;
-8. strip fragments;
-9. sort and encode query parameters;
-10. remove empty queries where configured;
-11. strip tracking parameters when configured; and
-12. decode unreserved percent escapes and uppercase remaining escape hex.
-
-The normalized URL should be stored separately from the original URL.
-
-### 3.4 Deduplication service
-
-The initial scope is exact canonical-URL deduplication. It should atomically check and insert a canonical
-URL and return one of:
-
-- `UNIQUE`: first seen canonical URL;
-- `DUPLICATE`: canonical URL already exists; and
-- `REJECTED`: invalid or incomplete record.
-
-The service should support first-seen and last-seen timestamps and duplicate relationship records.
-
-Content hashing, SimHash, MinHash, and semantic duplicate detection are explicitly outside the Week 3 scope.
-
-### 3.5 Persistence
-
-The README describes a SQLite default with these tables:
-
-| Table | Purpose |
-|---|---|
-| `records` | Canonical record data and processing status |
-| `url_index` | First-seen canonical URL lookup |
-| `duplicate_events` | Duplicate relationships and timestamps |
-| `rejected_records` | Invalid submissions with validation errors |
-
-`data/submitted_records.jsonl` is an append-only processing audit intended for accepted and processed
-submission records. Audit-write failures should be warnings rather than processing failures.
-
-The production database choice, migration tool, and transactional concurrency policy remain to be defined.
-
-### 3.6 Metrics
-
-Metrics must use the same denominators for batch summaries and API responses:
-
-- valid records are the denominator for unique and duplicate rates;
-- total received includes valid stored records and rejected records;
-- duplicate hotspots rank normalized URLs by duplicate record count;
-- duplicate hotspots do not imply maliciousness or content similarity.
-
-### 3.7 UI
-
-The UI can remain framework-free, as currently described. It should:
-
-- preview uploaded JSON or JSONL data;
-- submit batches in bounded chunks;
-- display validation, unique, duplicate, and rejected counts;
-- query metrics and record views through the API; and
-- avoid duplicating backend validation or normalization logic.
-
-The UI is not a source of truth.
-
-## 4. Processing flows
-
-### 4.1 Single record
+## Processing path
 
 ```mermaid
 flowchart TD
-    A[Receive record] --> B[Validate]
-    B -->|Invalid| C[Store rejected record]
-    C --> D[Return 4xx or validation payload]
-    B -->|Valid| E[Normalize URL]
-    E --> F[Check canonical URL index]
-    F -->|Not present| G[Insert record and index]
-    G --> H[Return UNIQUE]
-    F -->|Present| I[Insert duplicate event]
-    I --> J[Update last seen]
-    J --> K[Return DUPLICATE]
+    A[Receive JSON object] --> B{Object with source and URL?}
+    B -->|No| R[Persist rejection]
+    B -->|Yes| C[Normalize URL]
+    C -->|Invalid HTTP(S) URL| R
+    C -->|Canonical URL| D[Begin SQLite write transaction]
+    D --> E{Canonical URL indexed?}
+    E -->|No| U[Insert valid record]
+    U --> U2[Insert URL index row]
+    U2 --> UNIQUE[Return UNIQUE]
+    E -->|Yes| DUP[Insert record and duplicate event]
+    DUP --> TS[Update last-seen timestamp]
+    TS --> DUPR[Return DUPLICATE]
+    R --> REJECTR[Return REJECTED with field errors]
+    UNIQUE --> J[Append JSONL audit]
+    DUPR --> J
+    REJECTR --> J
+    J --> DONE[Return result; audit failure is a warning]
 ```
 
-### 4.2 Batch
+Batch processing accepts up to 500 items and processes each item independently. Each valid item uses a
+SQLite `BEGIN IMMEDIATE` transaction around the URL-index check and inserts, so concurrent requests cannot
+both claim the same canonical URL as unique. The transaction commits before the JSONL append; if the audit
+write fails, the stored record remains successful and the response includes a warning.
 
-Batches should be processed independently, so invalid records do not invalidate an entire batch.
-Each item should receive a stable item index and result.
+## URL normalization rules
 
-For a canonical URL repeated inside the same batch, the first item is `UNIQUE` and subsequent items are
-`DUPLICATE`.
+`backend/services/url_normalization.py` implements deterministic canonicalization for HTTP and HTTPS URLs:
 
-## 5. Data contract
+1. Trim whitespace; reject missing hosts, unsupported schemes, malformed ports, and embedded credentials.
+2. Lowercase the scheme and host; remove a trailing host dot and default port.
+3. Encode IDN hostnames with IDNA and retain IPv6 brackets.
+4. Use `/` for an empty path and remove one trailing slash from non-root paths.
+5. Decode percent-encoded unreserved path characters and uppercase other escape hex.
+6. Strip fragments.
+7. Parse and sort query key/value pairs; omit empty query strings.
+8. Remove common `utm_*` and click-tracking parameters by default. The behavior is configurable by
+   `QUALITY_GATEWAY_STRIP_TRACKING_PARAMS`.
 
-The record contract needs to define at minimum:
+Path case and non-trailing path segments are preserved. Exact normalized URL equality is the only
+deduplication rule; equivalent content at different URLs is not detected.
 
-- upstream source identifier;
-- record identifier;
-- original URL;
-- normalized URL;
-- extraction timestamp or source timestamp;
-- validation status;
-- deduplication status;
-- first-seen timestamp;
-- last-seen timestamp; and
-- rejection details.
+## Data model
 
-API schemas and database models should share one source of truth.
+| Table / file | Responsibility |
+|---|---|
+| `records` | One row per valid submission, including duplicate submissions and original record JSON |
+| `url_index` | One row per canonical URL, pointing to its first/unique record and tracking first/last seen |
+| `duplicate_events` | Links each duplicate submission to its first-seen canonical record |
+| `rejected_records` | Stores invalid input, available source/URL fields, validation errors, and processing time |
+| `submitted_records.jsonl` | Append-only processing audit containing request result and submitted record |
 
-## 6. Deployment model
+The unique record is inserted before its `url_index` entry to satisfy the foreign key. Duplicate records
+remain in `records`, so valid-record metrics include both unique and duplicate submissions. Rejections never
+create URL-index rows. Synthetic fixtures are stored separately and are not written by the service.
 
-The immediate target is a local development deployment:
+## API boundary
 
-- FastAPI backend on a configurable localhost port;
-- static UI served separately or through a local server;
-- SQLite data and URL index;
-- dummy-data files that remain read-only;
-- JSONL audit data under a configurable data directory; and
-- PowerShell and shell launch scripts.
+| Route | Behavior |
+|---|---|
+| `GET /health` | API liveness |
+| `POST /api/v1/records/process` | Validate, normalize, persist, and classify one record |
+| `POST /api/v1/records/process/batch` | Per-item processing and batch summary |
+| `GET /api/v1/records` | Paginated accepted or rejected record listing |
+| `GET /api/v1/records/{record_id}` | Fetch a valid or rejected submission |
+| `GET /api/v1/records/export` | JSON / JSONL export |
+| `POST /api/v1/dedup/check` | Read-only canonical URL check |
+| `GET /api/v1/dedup/duplicates` | Paginated duplicate relationships |
+| `GET /api/v1/metrics` | Counts, rates, and top duplicate URLs |
+| `GET /docs`, `GET /openapi.json` | FastAPI-generated API documentation |
 
-The final deployment remains unspecified. It should be documented before adding Docker, PostgreSQL,
-Redis/Celery, or external queue infrastructure.
+The `source_id` property is also accepted under the upstream interface's `source` name. Record payloads
+are retained as supplied; normalized values and processing outcomes are returned separately.
 
-## 7. Security boundaries
+## Metrics
 
-The Quality Gateway should enforce:
+- `valid_records = unique_records + duplicate_records`
+- `duplicate_rate_percent = duplicate_records / valid_records * 100`
+- `unique_rate_percent = unique_records / valid_records * 100`
+- `total_received = valid_records + rejected_records`
+- `rejection_rate = rejected_records / total_received`
 
-- input size limits and batch-size limits;
-- strict URL parsing and host handling;
-- parameterized database operations;
-- no secrets in source or README files;
-- configurable CORS policy;
-- audit retention and access controls; and
-- role-based access if this becomes part of the DarkTrace platform.
+Per-batch rates and `total_received` are computed from that batch. The metrics endpoint computes rates over all
+stored submissions. Empty denominators produce zero rates. Duplicate hotspots count duplicate events by
+normalized URL; they do not express maliciousness or semantic similarity.
 
-## 8. Reference-repository capabilities not in scope
+## UI and local deployment
 
-The `DeeeeJayy/Darktrace` reference contains broader features that are missing from this repository:
+FastAPI serves the dashboard and `/static` assets, keeping the browser and API on one origin. The UI accepts
+JSON arrays, `{ "records": [...] }`, one JSON record, and JSONL files; it previews up to three records and
+sends batches of at most 500. It renders gateway outputs and metrics returned by the backend, not simulated
+threat activity.
 
-- authorized source registry and two-person approval;
-- bounded crawler scheduling and Tor/I2P egress controls;
-- exact and near-duplicate crawler quality stages;
-- crawler checkpoint, retry, DLQ, and health handling;
-- PostgreSQL/MongoDB or Redis-backed operational stores;
-- evidence object storage and custody;
-- RBAC, MFA, audit-chain verification, cases, indicators, actor graphs, and reports;
-- SIEM/STIX/TAXII dissemination;
-- OpenSearch/Elasticsearch and Neo4j integrations; and
-- deployment, benchmark, and acceptance evidence.
+PowerShell starts the service with `scripts/run_all.ps1`; the shell launcher is `scripts/run_all.sh`.
+Both bind to `127.0.0.1`. The default runtime files live in `data/`, which is ignored by Git.
 
-These should be added only if the project is expanded beyond the Week 3 Quality Gateway objective.
+## Security and operating boundary
 
-## 9. Implementation priorities
+This is a local development implementation, **not a production service**. It has no sign-in, role checks,
+source authorization, rate limiting, database migrations, retention enforcement, or remote-worker isolation.
+Do not expose the listener to a network or submit live-source data. The reference project's authorization,
+controlled egress, immutable evidence store, and audit protections are useful future design inputs, not
+implemented gateway guarantees.
 
-1. Add a backend entry point, record and dedup domain modules, and database schema.
-2. Implement and test normalization and exact URL deduplication.
-3. Add single, batch, export, lookup, and metrics endpoints.
-4. Add rejected-record and JSONL audit persistence.
-5. Build the static UI against those endpoints.
-6. Add dummy data and an integration simulation.
-7. Add unit, API, database, integration, and end-to-end tests.
-8. Add launch scripts, dependency manifests, environment examples, Docker, and CI.
-9. Compare benchmark and acceptance evidence before claiming production readiness.
+Request batches are limited to 500 records, request bodies to 10,000,000 bytes, and individual records to
+1,000,000 serialized bytes. Audit storage is append-only by application behavior, not tamper-proof or WORM
+protected.
+
+## Remaining integration work
+
+- Agree on a versioned producer/consumer record contract and idempotency behavior.
+- Add a retryable downstream delivery adapter if API response handoff is insufficient.
+- Add authentication and source authorization before remote or live-source use.
+- Add database migrations, retention, backup/restore, and production database operations.
+- Expand CI with lint/load tests, performance targets, monitoring, and deployment acceptance criteria.
+
+Crawler scheduling, Tor/I2P egress, threat alerts, cases, actor graphs, and SIEM/STIX/TAXII integrations
+remain outside this repository's Quality Gateway slice.

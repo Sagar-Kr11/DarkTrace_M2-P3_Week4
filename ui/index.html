@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Local DarkTrace Quality Gateway record review">
+    <title>DarkTrace | Quality Gateway</title>
+    <link rel="stylesheet" href="/static/styles.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="DarkTrace Quality Gateway home">
+        <span class="brand-mark">DT</span>
+        <span><strong>DARKTRACE</strong><small>QUALITY GATEWAY</small></span>
+      </a>
+      <span class="service-state"><i></i> LOCAL SERVICE</span>
+    </header>
+
+    <main>
+      <section class="hero">
+        <p class="eyebrow">MODULE 2 / POD 3</p>
+        <h1>Record quality,<br><span>at the gateway.</span></h1>
+        <p class="intro">Validate incoming records, normalize URLs, and identify duplicates before they move downstream.</p>
+      </section>
+
+      <section class="metrics" aria-label="Gateway metrics">
+        <article class="metric"><span>RECEIVED</span><strong id="total-received">0</strong></article>
+        <article class="metric"><span>UNIQUE</span><strong id="unique-records">0</strong></article>
+        <article class="metric"><span>DUPLICATES</span><strong id="duplicate-records">0</strong></article>
+        <article class="metric"><span>REJECTED</span><strong id="rejected-records">0</strong></article>
+      </section>
+
+      <section class="workspace">
+        <div class="panel ingest-panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">INGEST</p><h2>Process records</h2></div>
+            <span class="step">01</span>
+          </div>
+          <p class="muted">Choose a JSON or JSONL file. Records are processed in batches of up to 500.</p>
+          <label class="file-picker" for="record-file">
+            <span class="upload-icon">↑</span>
+            <strong id="file-label">Choose a record file</strong>
+            <small>JSON array, { records: [...] }, one object, or JSONL</small>
+            <input id="record-file" type="file" accept=".json,.jsonl,application/json,application/x-ndjson">
+          </label>
+          <div id="preview" class="preview" hidden></div>
+          <div class="actions">
+            <button id="process-button" class="button-primary" type="button" disabled>Process records</button>
+            <button id="refresh-button" class="button-secondary" type="button">Refresh</button>
+          </div>
+          <p id="message" class="message" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="panel results-panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">LATEST ACTIVITY</p><h2>Gateway results</h2></div>
+            <span class="step">02</span>
+          </div>
+          <div id="batch-summary" class="batch-summary" hidden></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>STATUS</th><th>SOURCE</th><th>URL</th></tr></thead>
+              <tbody id="record-rows"><tr><td colspan="3" class="empty">No records processed yet.</td></tr></tbody>
+            </table>
+          </div>
+          <a class="export-link" href="/api/v1/records/export?format=jsonl">Export valid records as JSONL ↗</a>
+        </div>
+      </section>
+      <p class="footnote">URL matches are exact after normalization. Duplicate status is not a content or threat assessment.</p>
+    </main>
+    <script src="/static/app.js" defer></script>
+  </body>
+</html>
